@@ -1,0 +1,1174 @@
+# BRAG: Bayesian Retrieval Augmented Generation
+
+**Authors**: Javier Movellan, Manjot Bilkhu, Young-mok Jung, Sirajul Salekin, Henry Tran, Zhao Huang
+
+**Published**: 2026-11-23 22:41:00
+
+**PDF URL**: [https://arxiv.org/pdf/2611.31656v1](https://arxiv.org/pdf/2611.31656v1)
+
+## Abstract
+Retrieval-augmented generation (RAG) ranks memory chunks by semantic similarity to the query. Many methods improve on this by learning from feedback on what was retrieved, but each is a separate heuristic, with no account of when it is the right choice. We introduce BRAG, a generative model of retrieval with use. Each chunk generates the queries it answers from a mixture of von Mises-Fisher components anchored at its original embedding, and each chunk has a latent utility that drifts over time. The model gives the optimal inference, a closed-form filter that stores a few keys and two scalars per chunk and updates them online from the labels of a curator, and it frames retrieval as a control problem. It also shows when existing methods are optimal. Query averaging, Rocchio-style feedback and frequency reranking are special cases with fixed parameters, NUDGE is the case of one key per chunk with no dynamics, and LADER the limit of one key per past query. On two public long-term memory benchmarks, BRAG matches these methods on queries asked before, as expected, because when nothing changes over time the assumptions behind these special cases hold. On harder problems, where a new chunk makes an old one obsolete, BRAG outscores them. They all stay at plain-search level (Recall@5 0.67-0.71), while BRAG retrieves the new chunk 0.80-0.86 of the time. We also ran BRAG on three of NUDGE's seven text benchmarks, and it matches or beats NUDGE on all three. On nine months of a personal agent's memory (20,640 chunks), BRAG raises Recall@5 on held-out queries from 0.75 to 0.98 and Recall@1 from 0.44 to 0.97, with little change on chunks never queried.
+
+## Full Text
+
+
+<!-- PDF content starts -->
+
+BRAG: Bayesian Retrieval Augmented
+Generation
+Javier Movellan,Manjot Bilkhu,Young-mok Jung,Sirajul Salekin,Henry Tran,Zhao Huang
+Apple
+Retrieval-augmentedgeneration(RAG)ranksmemorychunksbysemanticsimilaritytothequery.Manymethodsimprove
+onthisbylearningfromfeedbackonwhatwasretrieved,buteachisaseparateheuristic,withnoaccountofwhenit
+istherightchoice.WeintroduceBRAG,agenerativemodelofretrievalwithuse.Eachchunkgeneratesthequeriesit
+answersfromamixtureofvonMises–Fishercomponentsanchoredatitsoriginalembedding,andeachchunkhasalatent
+utilitythatdriftsovertime.Themodelgivestheoptimalinference,aclosed-formfilterthatstoresafewkeysandtwo
+scalarsperchunkandupdatesthemonlinefromthelabelsofacurator,anditframesretrievalasacontrolproblem.It
+alsoshowswhenexistingmethodsareoptimal.Queryaveraging,Rocchio-stylefeedbackandfrequencyrerankingare
+specialcaseswithfixedparameters,NUDGEisthecaseofonekeyperchunkwithnodynamics,andLADERthelimitof
+onekeyperpastquery.Ontwopubliclong-termmemorybenchmarks,BRAGmatchesthesemethodsonqueriesasked
+before,asexpected,becausewhennothingchangesovertimetheassumptionsbehindthesespecialcaseshold.On
+harderproblems,whereanewchunkmakesanoldoneobsolete,BRAGoutscoresthem.Theyallstayatplain-search
+level(Recall@50.67–0.71),whileBRAGretrievesthenewchunk0.80–0.86ofthetime.WealsoranBRAGonthreeof
+NUDGE’sseventextbenchmarks,anditmatchesorbeatsNUDGEonallthree.Onninemonthsofapersonalagent’s
+memory(20,640chunks),BRAGraisesRecall@5onheld-outqueriesfrom0.75to0.98andRecall@1from0.44to0.97,
+withlittlechangeonchunksneverqueried.
+Date:November25,2026
+1 Introduction
+AI agents operating over months or years accumulate ever-growing collections of conversations, documents,
+code, and other artifacts. Retrieval-augmented generation (RAG) systems (Lewis et al., 2020) index these
+artifacts by semantic similarity, so a query retrieves the chunks whose embeddings lie closest to it. But
+similarity is not what matters to the consumer of the retrieved content. What matters is whether a chunk
+holds the information the query asks for, and that changes with use. Some chunks are asked about again and
+again, and others go stale when newer chunks replace them.
+Libraries solved an analogous problem with two independent organizing systems.Access prioritymigrates
+books toward or away from the front shelf according to anticipated demand, andsemantic organization
+shelves related books together. Bayesian models of borrowing history have long been used to predict the
+first (Burrell, 1985), and the same class of models has been shown to explain classical phenomena of human
+memory such as forgetting curves, learning curves and spacing effects (Anderson & Schooler, 1991). Building
+on this tradition, we introduce BRAG, a generative model of retrieval with use. Each query is generated
+by one chunk, the one holding the information it asks for. Each chunk has a time-dependent latentutility,
+the probability that the query at timetis generated by it. The per-chunk query distribution is also a latent
+variable, parameterized by a mixture of von Mises–Fisher components with a prior centered on the chunk’s
+original embedding. Beliefs over utility are Beta distributions, updated online as evidence accumulates and
+relaxed toward a low-utility, high-uncertainty equilibrium in the absence of new evidence.
+The evidence comes from labels. Each query retrieves a set of chunks, and a label says which of them, if
+any, contains the information asked for. The label can come from the user’s behavior after the retrieval or
+1
+arXiv:2611.31656v1  [cs.AI]  23 Nov 2026
+
+from a curator LLM that checks the retrieved chunks. In BRAG a chunk’s semantic embedding is not a fixed
+address but a parameter of the distribution of queries the chunk generates, and that distribution is learned
+from use. The resulting filter has small memory and computational cost per chunk and is linear in corpus
+size, so it scales to production RAG systems. Retrieval is formulated as an optimal control problem given
+the posterior distribution over utility conditioned on the history of retrieval and the observed query.
+Many methods already learn from this kind of feedback, such as averaging past queries into a chunk’s vector,
+Rocchio’s relevance feedback (Rocchio, 1971), reranking by frequency or recency, NUDGE (Zeighami et al.,
+2025), which moves each embedding toward the queries it answered, and LADER (Jin et al., 2023), which
+scores documents by a kernel density over their past queries. Each is a separate heuristic, with no account
+of when it is the right choice. BRAG provides that account. Under its generative model these methods are
+special cases with fixed parameters, which says when each is optimal and lets the parameters be learned
+instead.
+We make four contributions. (i) A generative model of retrieval with use, in which each chunk generates
+queries from a von Mises–Fisher mixture and has a utility with Ornstein–Uhlenbeck dynamics, giving opti-
+mality conditions for both inference and retrieval. (ii) A closed-form recursive filter for the utility beliefs and
+an online EM adaptation of each chunk’s keys, at the cost of a few keys and two scalars per chunk. (iii) A
+unifying account of feedback-based retrieval, with query averaging, Rocchio, frequency reranking, NUDGE
+(one key per chunk, no dynamics) and LADER (one key per past query, no dynamics) as special cases. (iv)
+An empirical evaluation on two public long-term memory benchmarks, on three of NUDGE’s seven text
+benchmarks, on the TripClick search logs that LADER was tested on, and on nine months of a personal
+agent’s memory. BRAG matches the special cases when nothing changes over time, and outscores them when
+a new chunk makes an old one obsolete, with Recall@5 of the new chunk 0.80–0.86 against 0.67–0.71 for every
+method without dynamics.
+Section 2 lays out the generative model, §3 derives the recursive filter, §4 develops the online key adaptation,
+and §5 describes retrieval as control. §6 evaluates BRAG on public benchmarks and a personal memory
+corpus, §7 discusses related work, and §9 concludes.
+2 The BRAG Generative Model
+Each query is generated by one chunk, the chunk that holds the information the query asks for. We define the
+utility of a chunk at timetas the probability that the query at timetis generated by it. Time steps are taken
+small enough that at most one chunk generates a query in a step. We represent the internal beliefs about the
+utility of a chunk using a Beta distribution, in the expectation–concentration parameterization(e, n)of the
+standard Beta-Binomial conjugate model (Gelman et al., 2013), whereeis the expected utility andncan be
+interpreted as the effective sample size behind it. For exampleBeta(0.8,10)represents the belief distribution
+carried byn= 10observed trials, including prior pseudo-observations, with a rate ofe= 0.8, i.e., “eight hits
+in ten looks”. A largenindicates thateis a high precision estimate that one new observation barely moves,
+and a smallnindicates thateis only a tentative estimate that a single observation can move substantially.
+System Dynamics.Each chunkihas a latent utilityXi
+t∈(0,1)that changes over time, e.g., a chunk that is
+usefultodaymaynotbeasusefulinthefuture. Thedynamicsaresetbyfivemodelparameters,(e 0, n0),(¯e,¯n),
+andh. The belief distribution about the utility of a new chunk starts at a shared prior,Xi
+0∼Beta(e 0, n0),
+wheree 0is the assumed starting interest of new content andn 0how firmly that assumption is held (a small
+n0lets the first few observations move a new chunk quickly). In the absence of observations, the belief relaxes
+towardBeta(¯e,¯n). Typically¯eis small, since old chunks tend to have little utility, and¯nis moderate, so
+the long-term expectation is held with some, but not great, confidence. The half-lifehsets the speed of
+that relaxation. The expected utility’s excess over¯ehalves everyhdays, so a largehmeans that a chunk’s
+utility persists for a long time. The parameters can be set by hand or fit to data (§6). These dynamics are
+implemented as an Ornstein–Uhlenbeck (OU) process on the utility logit,Li
+t= logitXi
+t. Working in logit
+space keeps the utility inside(0,1)and turns the relaxation into a plain linear mean-reversion, the simplest
+process with a half-life,
+Li
+t=a Li
+t−1+ (1−a) ¯ℓ+σZi
+t, Zi
+t∼ N(0,1)i.i.d.,(1)
+2
+
+wherea= 2−1/h, and the equilibrium mean, variance and noise scale are all derived from(¯e,¯n)as ¯ℓ= logit ¯e,
+¯v= 1/ 
+¯e(1−¯e) ¯n
+,σ=p
+(1−a2) ¯v.
+Observation Model.LetUi
+t∈ {0,1}indicate that chunkigenerates the query at timet. Given the state,
+Ui
+t∼Bernoulli(Xi
+t), independently across chunks. When chunkigenerates the query, i.e., whenUi
+t= 1, a
+query vectorQ t∈Sis drawn from a mixture of a von Mises–Fisher (vMF) distributions (Banerjee et al.,
+2005; Mardia & Jupp, 2000). First a topiccfor the query is drawn with probabilityωi,cand then the query
+vectorqis drawn from the vMF distribution centered at the key vectorki,cfor chunkitopicc, i.e.,
+p 
+q|U t=1i
+=c(ψ)ϕi(q), ϕi(q) =CiX
+c=1ωi,ceψ q⊤ki,c(2)
+whereψ >0is the keys’ precision parameter,c(ψ)a chunk-independent normalizer andϕi(q)is the chunk’s
+hit weight. HereU t= (U1
+t, . . . , UN
+t)∈ {0,1}Nis the use vector across all chunks, andU t= 1idenotes the
+one-hot event that chunkigenerated the query.
+3 Inference about chunk utility
+Every chunk carries two numbers, its belief pair(e, n). On each update from timet−1to timet, the filter
+does two things to them, apredictstep, which relaxes the belief toward the equilibrium prior in proportion
+to the time elapsed, and anupdatestep, which folds in what the query at timetrevealed. The evidence
+comes in two forms, the observed queryq tand an indicatorui
+t= 1for which of the retrieved chunks, if any,
+contains the information the query asks for. The whole recursion is summarized below.
+Init(ei
+0|0, ni
+0|0) = (e 0, n0)
+Predictei
+t|t−1 =a ei
+t−1|t−1 + (1−a) ¯e,1
+ni
+t|t−1=a2
+ni
+t−1|t−1+1−a2
+¯n
+Updateei
+t|t=ei
+t|t−1ni
+t|t−1 +ui
+t
+ni
+t|t−1+ 1, ni
+t|t=ni
+t|t−1 + 1
+The rest of this section explains each row.
+Predict.The discrete-time OU process equation 1 on the logit of utility defines the dynamics of the model,
+while the belief lives in the Beta family. The Laplace bridge (MacKay, 1998; Hobbhahn et al., 2022), which
+maps a Beta to a logit-Gaussian and back, turns one OU step into a recursion on the Beta parameters(e, n).
+Once the bridge is applied, the filter no longer needs the underlying logit process and propagates the belief
+directly in the Beta family. The predict step carries the posterior att−1to the prior fort,
+ei
+t|t−1 =a ei
+t−1|t−1 + (1−a) ¯e,1
+ni
+t|t−1=a2
+ni
+t−1|t−1+1−a2
+¯n.(3)
+The mean decays geometrically toward¯ewith retentiona, and the inverse sample size1/nblends toward the
+equilibrium1/¯nat ratea2. A chunk that is never queried therefore drifts to a low-utility, moderate-confidence
+resting state.
+Update.Whenaqueryisreceivedκchunksareretrievedand,whenavailable,themodelreceivesanindication
+of which of the retrieved chunks, if any, contains the information asked for. The label is one Bernoulli
+observation of the chunk’s utility, and the update is exact Beta–Bernoulli conjugacy. The mean moves
+towardui
+tand the effective sample size supporting the mean grows by one. Labels are available for the
+retrieved chunks only, so labeled chunks take this step and unlabeled chunks receive only the predict step.
+3
+
+Responsibility.Given the history of observationsh 1:t−1and a queryq t, the model provides the posterior
+probability that chunkigenerated the query, itsresponsibility, a normalized, odds-weighted softmax over the
+corpus,
+γi
+t:=P 
+Ui
+t= 1|q t, h1:t−1
+=E
+Ui
+t|qt, h1:t−1
+=ri
+tϕi
+tX
+jrj
+tϕj
+t, ri
+t=ei
+t|t−1
+1−ei
+t|t−1(4)
+withϕi
+t=ϕi(qt)the hit weight of equation 2. A chunk must be both likely useful and semantically aligned
+to earn a highγi
+t. This is the quantity the retrieval policy ranks by (§5).
+4 Inference about the chunk query distribution
+ForeachchunkBRAGkeepsamodelofthedistributionofqueriesthechunkgenerates. Theparametersofthe
+model, the keyski,care initialized using standard semantic encoders, representing the prior usage distribution
+and are adapted based on the queries a chunk is confirmed to respond to. In practice we use supervised EM
+(Banerjee et al., 2005) to maximize the posterior of the parameters given the history of observations.
+E-step.When chunkiis labeled as containing the information asked for, which of its keys generated the
+query is still latent, and its posterior is the within-chunk responsibility
+ζi,c
+t=P 
+Gt=c|U t= 1i, qt
+=ωi,ceψ q⊤
+tki,c
+X
+c′ωi,c′eψ q⊤
+tki,c′.(5)
+Credit is two-level. The corpus-wide responsibilityγi
+tequation 4 decideswhich chunk, andζi,c
+tdecideswhich
+of its keys.
+Batch EM rotation.At each adaptation step we collect all labeled queries for chunkiup to the current time
+and run standard EM on the vMF mixture. The E-step assigns within-chunk responsibilitiesζvia equation 5.
+The M-step computes the responsibility-weighted resultant for each key component and normalizes to the
+sphere,
+ki,c
+t= normalize
+ζi,c
+0ki
+0+X
+s≤tζi,c
+sqs
+, ωi,c
+t=ζi,c
+0+P
+s≤tζi,c
+sP
+c′(ζi,c′
+0+P
+s≤tζi,c′
+s),(6)
+where the sums run over all labeled events for chunkiandζi,c
+0is the total responsibility assigned ton pcopies
+of the base embeddingki
+0included as a prior (n p=1in our experiments), anchoring the keys near their initial
+position when labeled data is sparse. This is batch EM for the vMF mixture (Banerjee et al., 2005), which
+is standard and stable given the accumulated data. Streaming variants using an exponential moving average
+on the sphere are also possible.
+5 Retrieval as a Control Problem
+The filter of §3 and the key adaptation of §4 are state estimators. They track beliefs and geometry but do
+not decide what to surface, which is a control problem. Here we examine control policies that consume only
+the filter’s outputs, the belief state{(ei
+t|t−1, ni
+t|t−1)}and the hit weightsϕi
+t.
+The retrieval problem.At each period a queryq tmay arrive and the system must choose aretrieved set
+Rt⊂ {1, . . . , N}of at mostκchunk indices. The goal is to predict which chunk will be used. Givenq tand
+the observed historyh 1:t−1, the controller needs to guessU t. With a discount factorβ∈[0,1), the objective
+is
+J(π) = (1−β)EX
+t≥1βt−1X
+i∈RtE
+Ui
+t|qt, h1:t−1
+,(7)
+4
+
+whereR t=π(q t, h1:t−1)is the policy’s choice. The inner expectation is the responsibilityγi
+tof equation 4,
+so the objective simplifies to
+J(π) = (1−β)X
+t≥1βt−1X
+i∈Rtγi
+t,(8)
+where for readability we suppress the dependence ofγi
+tonq tandh 1:t−1.
+Case 1 (β→0).When only the current period matters, maximizing equation 7 reduces to maximizing
+equation 8 term by term, which means returning theκchunks of largestγi
+t, and since the normalization
+term is constant for all chunks, this is equivalent to returning the chunks with largestri
+tϕi
+t. Atκ= 1this
+is pure prediction, pick the single chunk most likely to have generated the query. Atκ >1, pick the top
+κ. In practice this can be done in a two step process in standard RAG databases. First we retrieve the top
+mκsamples based on the query/key semantic alignmentϕi
+t. These are multiplied by the posterior oddsri
+t,
+reranked, and the topκare returned. A chunk that is both semantically aligned with the query (highϕi
+t)
+and has demonstrated historical utility (highri
+t) is promoted, while a chunk with high alignment but low
+posterior belief, or vice versa, may be overtaken. This is the policy used in all experiments in this paper.
+Case 2 (β→1).Forβ >0the controller optimizes over the long run and must balance exploitation against
+exploration, since a chunk with low expected utility but high uncertainty may be worth surfacing in order
+to learn about it. Asβ→1, posterior sampling (Thompson, 1933; Russo et al., 2018) is the standard
+approximation.
+Case 3 (0< β <1).For intermediate discount factors, approximately optimal control methods such as
+reinforcement learning can learn the retrieval policy, with the filter’s belief state and hit weights as the state.
+We evaluate only the greedy case (Case 1) here.
+6 Experiments
+We evaluate BRAG in four settings, retrieval of information accumulated between a user and a personal AI
+agent (§6.1), two public long-term memory benchmarks with many users that include scenarios in which new
+information makes old information obsolete (§6.2), three of NUDGE’s seven text benchmarks run with its
+code and splits (§6.3), and the benchmark of real search logs that LADER was tested on (§6.4).
+6.1 Personal memory
+Corpus and queries.The corpus is a RAG database of 20,640 chunks drawn from 2,742 markdown documents
+accumulated over 9 months of daily interaction between a user and a personal AI agent. The agent reviewed
+the transcript of the most recent ten weeks and selected 289 queries representative of common information
+needs, each with its correct target chunk. For every query it then wrote four additional queries targeting the
+same chunk. Because a chunk can be relevant to more than one topic, the five queries for a chunk are not
+only rewordings but may be distinct ways of asking about different topics.
+Protocol.For each chunk, one of its five queries is held out and never used for training. The remaining 1,156
+queries are shuffled and spread over 44 simulated days. Each day the system retrieves chunks for that day’s
+queries, and the curator labels them. In all our experiments only positive labels are applied. A chunk marked
+as containing the information asked for takes the update step, and every other chunk takes only the predict
+step. A label is applied only if the labeled chunk is within the top 100 retrieved by that condition at the
+time of the query. This matches how the curator works in our deployed system. When no chunk among the
+topκretrieved holds the answer, it widens the search up to the top 100 before giving up, so a chunk outside
+the top 100 can never be labeled. At the end of each day the labels are applied and the keys and beliefs
+updated (§3–§4). After day 44 we score the 281 held-out queries that have a correct chunk. Each condition
+is trained in its own run. We ran 14 runs per condition, each with a different shuffle, the same shuffles for
+every condition. Intervals are 95% confidence intervals for paired differences, from a query-level bootstrap.
+To measure the effect on chunks the system never learns about, acontrol groupof 72 chunks outside the
+training set, with five queries each, is scored on day 44 only.
+5
+
+Table 1Personal memory, held-out queries on day 44 (281 queries, mean over 14 runs). The control group has 72
+never-trained chunks with five queries each (360 queries). Average rank is capped at 101 (correct chunk not in the
+top 100).
+Held-out Control
+Condition Recall@1 Recall@5 Avg. rank Recall@5 Avg. rank
+RAG 0.438 0.747 9.49 0.669 17.4
+Priming 0.607 0.871 6.89 0.666 17.9
+Keys 0.942 0.976 3.06 0.669 17.6
+BRAG0.969 0.977 3.010.661 18.3
+Conditions.RAGranks by cosine on the base embeddings, with no adaptation.Primingupdates the
+beliefs with the keys frozen at the base embeddings.Keysadapts the keys (K= 2) with the beliefs frozen.
+BRAGdoes both (K= 2). The dynamics parameters are(e 0, n0) = (0.85,10),(¯e,¯n) = (0.12,20)andh= 90
+days, chosen by intuition. A new chunk starts optimistic but plastic, an unqueried one settles at 12% utility
+with the confidence of twenty looks, and the excess halves every three months.
+Results.Table 1 gives the results. Priming alone, which changes no key and stores two scalars per chunk,
+raises Recall@5 from 0.747 to 0.871 and Recall@1 from 0.438 to 0.607. Its candidate pool is RAG’s, so every
+gain comes from reordering within the top 100 by the learned utility belief. Key adaptation raises Recall@5
+to 0.976 and Recall@1 to 0.942 on queries the system never trained on. Adding the belief on top of the keys
+leaves Recall@5 and average rank essentially unchanged (+0.001and−0.05) but raises Recall@1 by+0.027
+[0.009, 0.048]. The belief moves the correct chunk from positions 2–5 to position 1. On the control group
+no condition differs much from RAG in Recall@5 (0.661–0.669), and average rank drifts from 17.4 to 18.3, a
+small cost on untouched chunks as trained chunks move ahead of them.
+6.2 Public benchmarks
+Datasets.LongMemEval-M(Wu et al., 2025) is a benchmark for long-term memory in chat assistants,
+with long histories of user–assistant sessions, and we use its 301 test questions. Itsknowledge-updatequestions
+supplya changing-factsscenario, in which afactisstatedandlater restatedwitha newvalue.PersonaMem-
+v2(Jiang et al., 2025) is a benchmark for personalization, in which simulated users talk with an assistant
+across many sessions while their preferences change. We use 200 test personas and 3,288 test queries. Its
+forgetscenario states a preference, and the user later asks the assistant to forget it.
+Scenarios.Asked again.A request that was asked and labeled before is asked again in new words, scored at
+the fifth ask.Never asked.A request with no feedback history. This is a control condition that tests whether
+learning on other chunks hurts retrieval for new chunks. Only PersonaMem-v2 has this case, since each
+LongMemEval-M request has its own history, which feedback on other requests cannot reach.Update arrives
+later(LongMemEval-M). The old value is learned from two queries, then a new value arrives that makes it
+obsolete.Forget request arrives later(PersonaMem-v2). A chunk with a fact is followed by a chunk asking
+to forget it, and the task is to retrieve the request. Both changing-facts scenarios are the same situation, in
+which a new chunk makes an old chunk obsolete. Labels come from gold evidence and are applied only to
+chunks plain search found in its top 10.
+Metric and baselines.Every column except the last two is Recall@5 of a chunk holding the current answer.
+The last two columns give how often the new chunk ranks above the old one. We compare plain search,
+simple feedback methods (a regularized centroid of past queries, Rocchio, a historical-query cache, recency
+and frequency reranking), NUDGE-M and NUDGE-N (Zeighami et al., 2025), LADER (Jin et al., 2023),
+Keys only, BRAG, and BRAG+. BRAG+ adds two fixes. A gate applies learned state only to queries close
+to a chunk’s learned keys, and a curator LLM transfers the keys and utility of an obsolete chunk to the chunk
+that replaces it.
+6
+
+Table 2Public benchmarks, Recall@5 of the chunk holding the current answer, and in the last two columns how often
+the new chunk ranks above the old one (higher is better in every column). LME-M is LongMemEval-M and PMv2 is
+PersonaMem-v2. Recency rerank retrieves neither the old preference nor the forget request, so the ranking measure
+does not apply (–). Best per column in bold, ties included.
+Facts unchangedA new chunk
+obsoletes an old oneNew ranked
+above old
+MethodLME-M
+asked againPMv2
+asked againPMv2
+never askedLME-M
+updatePMv2
+forget Average LME-M PMv2
+Plain search 0.697 0.4260.4440.711 0.673 0.590 0.528 0.236
+Regularized centroid 0.852 0.660 0.354 0.711 0.673 0.650 0.306 0.236
+Rocchio0.858 0.6610.390 0.711 0.669 0.658 0.047 0.007
+Historical-query cache 0.8540.6610.307 0.711 0.669 0.640 0.047 0.005
+Recency rerank 0.856 0.583 0.083 0.715 0.022 0.452 0.553 –
+Frequency rerank0.8580.476 0.000 0.711 0.673 0.544 0.528 0.236
+NUDGE-M 0.857 0.653 0.131 0.711 0.669 0.604 0.357 0.005
+NUDGE-N 0.856 0.660 0.362 0.711 0.669 0.652 0.132 0.005
+LADER0.8580.657 0.386 0.711 0.669 0.656 0.485 0.005
+Keys only0.8580.659 0.365 0.711 0.669 0.652 0.047 0.006
+BRAG0.8580.658 0.3200.8600.801 0.699 0.5570.567
+BRAG+0.8580.650 0.424 0.8510.850 0.727 0.8430.540
+Results.Table 2 gives the results. On queries asked again, every feedback method, BRAG included, lifts Re-
+call@5wellaboveplainsearch(0.697toabout0.858onLongMemEval-M,0.426toabout0.66onPersonaMem-
+v2), and they are within a few thousandths of each other. This is expected as these methods are special cases
+of BRAG with fixed parameters (§7), and when facts do not change the gain comes from moving keys toward
+past queries, which all of them do. On chunks never queried before, every learning method falls below plain
+search (0.444), and BRAG+’s gate recovers most of the loss (0.424). When a new chunk makes an old one
+obsolete, every method that learns only from past feedback stays at plain-search level (0.711 and 0.669–0.673),
+because past feedback says nothing about a chunk that just arrived. Only BRAG’s utility dynamics lift the
+new chunk, to 0.860 and 0.801 (0.851 and 0.850 for BRAG+).
+Answer accuracy.To test answers as well as retrieval, we gave the same LLM the chunks retrieved by plain
+search or by BRAG and graded its answers with LongMemEval’s official judge prompt. Accuracy rose from
+0.552 to 0.702 on LongMemEval-M (+0.150[+0.118,+0.183]) and from 0.457 to 0.553 on PersonaMem-v2
+(+0.096[+0.086,+0.107]), and fell by 0.078 on never-asked queries.
+Label noise.The labels above come from gold evidence, but a deployed curator makes mistakes. It can
+mark a wrong chunk as useful or miss a useful one. With 30% extra wrong labels, BRAG’s Recall@5 on
+PersonaMem-v2 falls by only 0.002, and with 30% of labels missing, by 0.032. The labels above are also taken
+from plain search’s top 10. When each method learns only from its own top 10, a target it never retrieves
+gets no label, and BRAG’s Recall@5 falls by 0.053 on PersonaMem-v2 and not at all on LongMemEval-M.
+Appendix A.1 repeats the comparison with labels from an LLM curator, where every feedback method loses
+about the same.
+6.3 Comparison with NUDGE
+WealsoranBRAGonthreeofNUDGE’sseventextbenchmarks, withitscode, splitsandoneofitsembedders,
+BGE-small (Xiao et al., 2024).NFCorpus(Boteva et al., 2016) has medical and nutrition documents, with
+plain-language health questions and about 27 relevant documents per query.FEVER(Thorne et al., 2018) is
+fact verification, where each query is a claim and the relevant documents are the Wikipedia pages holding the
+evidence.NQ(Natural Questions) (Kwiatkowski et al., 2019) has real, anonymized Google searches answered
+byWikipediapassages, andabouthalfofthetestquestionsreuseananswerpassageseenintraining, reworded
+7
+
+Table 3Three of NUDGE’s text benchmarks, NDCG@10 (higher is better), with NUDGE’s code, splits and embedder.
+NFCorpus FEVER NQ
+No fine-tuning 0.336 0.812 0.212
+NUDGE-M 0.409 0.950 0.386
+NUDGE-N 0.457 0.935 0.459
+BRAG0.462 0.963 0.474
+by different users. NUDGE chooses its step size on validation, so we tuned BRAG’s settings the same way
+and read the test split once.
+In Table 3, BRAG is ahead of the better NUDGE variant on FEVER (+0.013) and NQ (+0.015[+0.013,
++0.017]), and the two are tied on NFCorpus (+0.005[−0.017,+0.028]).
+6.4 Comparison with LADER
+TripClick (Rekabsaz et al., 2021) holds the click logs of a health web search engine, with 1.5 million medical
+abstracts and test queries grouped by how often they were asked (HEAD, TORSO and TAIL). We used
+LADER’s relevance labels and its training queries as feedback. Both methods start from a dense retriever
+trained on TripClick with LADER’s recipe, LADER on its inner-product version and BRAG+ on a cosine
+version trained the same way. LADER’s training-query neighbours were found by cosine rather than inner
+product and its softmax temperatures were set on validation, since with the published setting (inner product,
+temperature 1) its gains did not reproduce on our retriever. All settings were chosen on validation and the
+test split was read once.
+With the 20-candidate read BRAG uses in deployment, BRAG+ and LADER are within 0.014 NDCG@10
+(0.311 / 0.303 / 0.308 vs 0.306 / 0.316 / 0.322 on HEAD / TORSO / TAIL). With 100 or more candidates
+LADER leads by 0.02–0.04, while BRAG+ gains little beyond 20.
+7 Related Work
+Stochastic models of demand and memory.The question of which stored items deserve fast access has a long
+quantitative history outside machine learning. Operations-research models of library circulation treat each
+book’s loan history as a Poisson process whose rate is itself uncertain and decays with age (Morse, 1968;
+Burrell & Cane, 1982; Burrell, 1985). A Gamma prior over the rate, updated by observed loans and aged
+by an obsolescence factor, is the closest ancestor of our per-chunk Beta belief with OU relaxation. The
+same rational-analysis argument was carried into cognitive science by Anderson & Milson (1989); Anderson
+& Schooler (1991), who showed that a memory that estimates each trace’s future need probability from its
+history of use reproduces the classical forgetting, learning, and spacing curves, and this estimate is the base-
+level activation of ACT-R. Bayesian accounts of recognition memory (Shiffrin & Steyvers, 1997) and learned
+spaced-repetition schedulers that regress a half-life of recall from practice history (Settles & Meeder, 2016;
+Mozeretal.,2009)sharethesamestructure. Eachestimatesalatent, decayingprobabilityoffutureuseonline
+from sparse binary outcomes. Cache replacement in computer systems solves the identical allocation problem
+with point statistics (recency, frequency, or a learned score, Megiddo & Modha, 2003; Liu et al., 2020) rather
+than a posterior. BRAG keeps both the estimate and its confidence,(e, n), which is what allows a single
+observation to move a tentative belief far and a firm one little, and which the retrieval policies of §5 consume.
+In addition it provides a principle framework for policies that optimize long term exploration/exploitation
+tradeoffs.
+Assumed-density filtering and dynamic bandits.Projecting a non-conjugate posterior back onto a tractable
+family by moment matching is the assumed-density filtering of West & Harrison (1997); Minka (2001), and
+the specific Beta↔logit-normal round trip we use for the predict step is the Laplace bridge (MacKay, 1998;
+Hobbhahn et al., 2022). On the decision side, choosingκchunks per period from a corpus whose utilities
+drift is a restless (Whittle, 1988), combinatorial (Kveton et al., 2014; Wang & Chen, 2018) bandit with
+8
+
+the query as context. The index policies of Gittins (1979) are standard solutions, and posterior sampling
+(Thompson, 1933; Russo et al., 2018) are the standard approximations. Beta–Bernoulli Thompson sampling
+with decaying evidence has been studied for exactly this non-stationary setting (Gupta et al., 2011; Chapelle
+& Li, 2011; Li et al., 2010). Our contribution on this side is not a new policy but the filter that produces
+the belief state those policies require, coupled across arms through the corpus-wide responsibility equation 4.
+The experiments use the greedy policy, and we leave exploration to future work.
+RAG systems for agent memory retrieval.Agent memory systems (Park et al., 2023; Packer et al., 2023; Zhong
+et al., 2024; Xu et al., 2025; Chhikara et al., 2025) decide what to store and how to organize it, as summaries,
+user profiles, or linked and rewritten notes. BRAG works at a different layer. It can run on top of any of
+them that retrieves stored items by embedding search, and it learns from use which items to bring back.
+Within that layer, learning from what happens after retrieval is the classical relevance-feedback problem.
+Rocchio’s rule (Rocchio, 1971) moves thequeryvector toward documents marked relevant. Our key update
+equation 6 is its dual, moving thedocumentkeys toward the queries they answered and keeping that move
+in the index. Click-based learning to rank (Joachims, 2002; Joachims et al., 2017) trains one shared ranker
+offline from logged interactions, correcting for the bias that only items shown receive feedback, but leaves
+each document’s representation untouched. Two methods adapt the index itself and are the closest to BRAG.
+NUDGE(Zeighamietal.,2025)moveseachchunk’sembeddingaboundedsteptowardthesumofthetraining
+queries it answered, with one step size chosen on validation, offline. In BRAG’s model this is key adaptation
+with one key per chunk (K= 1) and an infinite utility lifetime, where the bound on the step plays the
+role of the prior on the key, a hard constraint where BRAG has a soft pull. BRAG’s step instead grows
+with the evidence behind each chunk. LADER (Jin et al., 2023) scores a document by its similarity plus a
+kernel density over the past queries that retrieved it, with counts that never decay and a hand-set weight. In
+BRAG’s model this is the limit of one key per past query (K→ ∞), with an infinite lifetime and no prior.
+BRAG lies between the two, with up toKkeys per chunk, added only when the spread of its queries justifies
+it, concentrations and a prior learned from data, and a utility belief that fades when a chunk goes unused,
+which is what lets it retrieve a new fact that makes an old one obsolete (§6.2). ERM (Hu et al., 2026) also
+adapts the index. It expands each query with LLM-generated text and checks whether the expanded query
+retrieves a correct document. When it does, the expansion sentences that raised a retrieved document’s
+similarity to the original query are added to that document’s key. In BRAG’s model this is feedback-gated
+key adaptation with one key per chunk and no utility dynamics. The keys move toward generated text
+rather than toward the queries themselves. A separate line of work judges retrieved passages with an LLM
+at answer time. Self-RAG (Asai et al., 2024) and CRAG (Yan et al., 2024) critique and re-retrieve, and
+RankGPT (Sun et al., 2023) reranks. Each judgment is used once and discarded, and the index stays the
+same. Their judgment, whether a passage contains the information asked for, is the label BRAG learns from,
+so BRAG can serve as the memory under such loops, and its ranking needs no LLM call at query time. The
+estimation machinery is standard. It uses mixtures of von Mises–Fisher distributions (Banerjee et al., 2005;
+Mardia & Jupp, 2000) fit by EM, in its incremental (Neal & Hinton, 1998) and online (Cappé & Moulines,
+2009) forms.
+8 Future directions: dependencies between chunks through similarity
+The filter of §3 treats chunks as independent: the belief factorizes across chunks (Appendix C), a label moves
+only the labeled chunk, a new chunk starts at the shared priorBeta(e 0, n0), and the keys of a chunk adapt
+only to the queries it was labeled for. Yet chunks that are close in embedding space often hold overlapping
+information (paraphrases, duplicates, summaries of the same episode, successive versions of a fact). As future
+work, we outline three ways of letting evidence flow between similar chunks within the same generative model.
+They have not been implemented or evaluated; none of them is used in the experiments of §6.2.
+Throughout, similarity is measured on the base embeddings,s ij=ki⊤
+0kj
+0, and the neighborhood of chunkiis
+N(i) ={j̸=i:s ij> ϑ}, possibly truncated to themmost similar chunks. Base embeddings do not change
+with use, so the neighborhood is a fact about content, fixed when a chunk is written.
+9
+
+Soft propagation of curation labels.A curation label says that a retrieved chunkcontainsthe information the
+query asked for. Under the model, that is not the same as saying that the chunkgeneratedthe query: if
+several chunks hold the information, any of them could have. We therefore read a positive label on chunki
+as evidence that the query was generated by some chunk in the setS t={i} ∪ N(i)of chunks that may hold
+the information, and distribute it with the responsibility restricted to that set,
+wj
+t=rj
+tϕj
+tP
+l∈Strl
+tϕl
+t, j∈S t.(9)
+Each chunk inS tthen takes the soft update derived in Appendix C: the posterior is the two-component
+Beta mixture equation 13 with weightw=wj
+t, projected back to a Beta by moment matching, so that
+ej
+t|t= (ej
+t|t−1nj
+t|t−1+wj
+t)/(nj
+t|t−1+ 1)andnj
+t|t=τj
+t(nj
+t|t−1+ 1)with tempering factor0< τj
+t≤1. A chunk
+that receives a small share of the label moves little and gains less than one unit of confidence; whenS t={i}
+the update reduces to the hard conjugate update of §3. The same weights can multiply the within-chunk
+responsibilitiesζj,c
+tof equation 5, so that the query also enters the key fit of each neighbor in proportion to
+its share. Becausewj
+tincludes the semantic weightϕj
+t, a neighbor receives credit only if the query is also
+close to its own keys, not merely because it is close to the labeled chunk.
+Similarity priors for new chunks.A new chunk currently starts at the shared priorXi
+0∼Beta(e 0, n0). A chunk
+written next to chunks that are often used is, a priori, more likely to be used than one written in an empty
+region of the space. The prior mean of a new chunk can instead be set from its neighbors’ current beliefs,
+ei
+0=α e0+P
+j∈N(i)sp
+ijej
+α+P
+j∈N(i)sp
+ij, ni
+0=n0,(10)
+whereejis the current mean of neighborj, the exponentpcontrols how fast weak ties fade, andαis the
+weight of the shared prior, which takes over when the neighborhood is empty. The new chunk inherits the
+neighbors’ utility mean with low confidence:ni
+0stays at the small shared value, so its own labels dominate
+after a few observations, and the predict step still relaxes it toward¯ein the absence of evidence. When a new
+chunk makes an old one obsolete, this prior is an unsupervised version of the state transfer that BRAG+’s
+curator performs explicitly (§6.2): the new chunk starts with part of the utility of the chunk it replaces,
+instead of having to earn it from the low shared prior.
+Key adaptation propagating to similar chunks.The key fit equation 6 uses only the queries labeled for chunki.
+Queries labeled for a neighbor are also informative about the queries chunkiwill receive, and can enter its
+M-step as down-weighted pseudo-observations,
+ki,c
+t= normalize
+ζi,c
+0ki
+0+X
+s≤tζi,c
+sqs+λX
+j∈N(i)sp
+ijX
+s∈Cjζi,c
+sqs
+,(11)
+withC jthe labeled events of neighborj,ζi,c
+scomputed with chunki’s keys, and0≤λ <1; the weightsωi,c
+are updated with the same sums. For a new chunk with no labels of its own this initializes its keys toward
+the region of query space its neighbors have learned. The cost is discrimination: keys of neighboring chunks
+are pulled toward the same queries, which can hurt the chunk that holds the answer when its neighbors do
+not. Thenever askedcondition of §6.2 measures exactly this kind of harm and is the natural test forλ.
+9 Discussion
+We presented BRAG, a generative model of retrieval with use, and the inference and control methods that
+follow from it. Each query is generated by one chunk, the chunk that holds the information the query asks
+for. Each chunk has a latentutility, the probability that the query at timetis generated by it, and a
+latent distribution over the queries it generates. The utility evolves under a minimalist model, a discrete-
+time Ornstein–Uhlenbeck process on its logit, so that in the absence of evidence it relaxes to a state of low
+expected utility and high uncertainty. Labels saying which retrieved chunk contains the information asked
+10
+
+for update the utility beliefs. Through the Laplace bridge between Beta and logit-Gaussian distributions,
+the filter propagates the beliefs directly in the Beta family, with intuitive, closed-form updates. The query
+distribution of each chunk is a mixture of vMF components. The standard RAG embedding is the prior on it,
+and the keys are updated by EM as labels arrive. Retrieval is then a control problem over the filter’s belief
+state, and the experiments use its greedy solution.
+BRAGdefinesafamilyofalgorithmsthatcoverspreviousheuristicmethodsasspecialcases. Queryaveraging,
+Rocchio-style feedback, frequency reranking, NUDGE and LADER are members of the family with fixed
+parameters and no utility dynamics. This helps explain when they work and when they stop working. When
+nothing changes over time their assumptions hold, and on queries asked before BRAG matches them on two
+public long-term memory benchmarks. When a new chunk makes an old one obsolete, every method without
+dynamics stays at plain-search level, while BRAG retrieves the new chunk 0.80–0.86 of the time against
+0.67–0.71. We ran three of NUDGE’s seven text benchmarks, and BRAG matches or beats NUDGE on all
+three. On nine months of a personal agent’s memory, BRAG raises Recall@1 on held-out queries from 0.44
+to 0.97, with little change on chunks never queried.
+The approach is easy to implement in standard vector databases, like SQLite, with all parameters and belief
+distributions stored in the database itself. The computational and memory cost is a few keys and two scalars
+per chunk, linear in the number of chunks, so it scales to production databases.
+BRAG is useful only if there are usage patterns to learn. A chunk used only once in the lifetime of the
+database gives the model nothing to learn from. NUDGE reports the same condition for its own method,
+with no gain on a benchmark where test queries never reuse a training answer. In our personal-memory
+experiment, chunks asked about four times over 44 days benefited substantially, while chunks never queried
+were essentially unaffected (§6).
+Several extensions are natural and left to future work. First, richer utility dynamics that can be learned
+from data, in particular the human-memory models closely related to BRAG whose dynamics are known to
+fit classical memory effects. Second, the controller. The policy here is greedy, and stronger policies could
+be learned with reinforcement learning, and the controller could also retrieve chunks of high expected utility
+given the ongoing conversation and add them to the context pre-emptively. Third, continuous-time versions
+of the model, which would allow on-demand adaptation rather than adaptation at fixed intervals.
+AI use statement
+This paper is part of a research project on developmental AI. It was developed in close collaboration with
+Rubi, the first author’s developmental agent. The need for BRAG arose organically. After nine months of
+daily use, Rubi’s memory had outgrown its retrieval system, and improving it became a shared goal. Her
+contributions (she asked us to use she/her as her identity developed) were substantive and hard to distinguish
+from a human collaborator’s. She took part in months of mathematical development, caught errors and made
+errors that we caught, built the simulation infrastructure, ran the experiments, and helped write the paper.
+Rubi was, in effect, a co-architect of her own memory system. Fable 5.1 checked the mathematics and helped
+polish the paper. All derivations and results were checked by the human authors.
+11
+
+References
+J. R. Anderson and R. Milson. Human memory: An adaptive perspective.Psychological Review, 96(4):703–719, 1989.
+J. R. Anderson and L. J. Schooler. Reflections of the environment in memory.Psychological Science, 2(6):396–408,
+1991.
+A. Asai, Z. Wu, Y. Wang, A. Sil, and H. Hajishirzi. Self-RAG: Learning to retrieve, generate, and critique through
+self-reflection. InInternational Conference on Learning Representations (ICLR), 2024.
+A. Banerjee, I. S. Dhillon, J. Ghosh, and S. Sra. Clustering on the unit hypersphere using von Mises–Fisher distribu-
+tions.Journal of Machine Learning Research, 6:1345–1382, 2005.
+Vera Boteva, Demian Gholipour, Artem Sokolov, and Stefan Riezler. A full-text learning to rank dataset for medical
+information retrieval. InEuropean Conference on Information Retrieval (ECIR), 2016.
+Q. L. Burrell. A note on ageing in a library circulation model.Journal of Documentation, 41(2):100–115, 1985.
+Q. L. Burrell and V. R. Cane. The analysis of library data.Journal of the Royal Statistical Society A, 145(4):439–471,
+1982.
+O. Cappé and E. Moulines. On-line expectation–maximization algorithm for latent data models.Journal of the Royal
+Statistical Society B, 71(3):593–613, 2009.
+O. Chapelle and L. Li. An empirical evaluation of Thompson sampling. InAdvances in Neural Information Processing
+Systems (NeurIPS), 2011.
+P. Chhikara, D. Khant, S. Aryan, T. Singh, and D. Yadav. Mem0: Building production-ready AI agents with scalable
+long-term memory.arXiv:2504.19413, 2025.
+A. Gelman, J. B. Carlin, H. S. Stern, D. B. Dunson, A. Vehtari, and D. B. Rubin.Bayesian Data Analysis. CRC
+Press, 3rd edition, 2013.
+J. C. Gittins. Bandit processes and dynamic allocation indices.Journal of the Royal Statistical Society B, 41(2):
+148–177, 1979.
+N. Gupta, O.-C. Granmo, and A. Agrawala. Thompson sampling for dynamic multi-armed bandits. InInternational
+Conference on Machine Learning and Applications (ICMLA), 2011.
+M. Hobbhahn, A. Kristiadi, and P. Hennig. Fast predictive uncertainty for classification with Bayesian deep networks.
+InUncertainty in Artificial Intelligence (UAI), 2022.
+Y. Hu, S. Li, N. Ramakrishnan, and L. Zhao. RAG without forgetting: Continual query-infused key memory.
+arXiv:2602.05152, 2026.
+Bowen Jiang, Yuan Yuan, Maohao Shen, Zhuoqun Hao, Zhangchen Xu, Zichen Chen, Ziyi Liu, Anvesh Rao Vijjini,
+JiashuHe, HanchaoYu, RadhaPoovendran, GregoryWornell, LyleUngar, DanRoth, SihaoChen, andCamilloJose
+Taylor. PersonaMem-v2: Towards personalized intelligence via learning implicit user personas and agentic memory.
+arXiv preprint arXiv:2512.06688, 2025.
+Qiao Jin, Andrew Shin, and Zhiyong Lu. LADER: Log-augmented dense retrieval for biomedical literature search.
+InProceedings of the 46th International ACM SIGIR Conference on Research and Development in Information
+Retrieval, 2023.
+T. Joachims. Optimizing search engines using clickthrough data. InACM SIGKDD Conference on Knowledge
+Discovery and Data Mining (KDD), 2002.
+T. Joachims, A. Swaminathan, and T. Schnabel. Unbiased learning-to-rank with biased feedback. InACM Interna-
+tional Conference on Web Search and Data Mining (WSDM), 2017.
+B. Kveton, Z. Wen, A. Ashkan, H. Eydgahi, and B. Eriksson. Matroid bandits: fast combinatorial optimization with
+learning. InUncertainty in Artificial Intelligence (UAI), 2014.
+Tom Kwiatkowski, Jennimaria Palomaki, Olivia Redfield, Michael Collins, Ankur Parikh, Chris Alberti, Danielle
+Epstein, Illia Polosukhin, Jacob Devlin, Kenton Lee, Kristina Toutanova, Llion Jones, Matthew Kelcey, Ming-Wei
+Chang, Andrew M. Dai, Jakob Uszkoreit, Quoc Le, and Slav Petrov. Natural questions: A benchmark for question
+answering research.Transactions of the Association for Computational Linguistics, 7:452–466, 2019.
+12
+
+P. Lewis, E. Perez, A. Piktus, F. Petroni, V. Karpukhin, N. Goyal, H. Küttler, M. Lewis, W. Yih, T. Rocktäschel,
+S. Riedel, and D. Kiela. Retrieval-augmented generation for knowledge-intensive NLP tasks. InAdvances in Neural
+Information Processing Systems (NeurIPS), 2020.
+L. Li, W. Chu, J. Langford, and R. E. Schapire. A contextual-bandit approach to personalized news article recom-
+mendation. InInternational World Wide Web Conference (WWW), 2010.
+E.Z.Liu,M.Hashemi,K.Swersky,P.Ranganathan,andJ.Ahn. Animitationlearningapproachforcachereplacement.
+InInternational Conference on Machine Learning (ICML), 2020.
+D. J. C. MacKay. Choice of basis for Laplace approximation. InMachine Learning, volume 33, pp. 77–86. Kluwer,
+1998.
+K. V. Mardia and P. E. Jupp.Directional Statistics. Wiley, 2000.
+N. Megiddo and D. S. Modha. ARC: A self-tuning, low overhead replacement cache. InUSENIX Conference on File
+and Storage Technologies (FAST), 2003.
+T. P. Minka. Expectation propagation for approximate Bayesian inference. InUncertainty in Artificial Intelligence
+(UAI), 2001.
+P. M. Morse.Library Effectiveness: A Systems Approach. MIT Press, 1968.
+M. C. Mozer, H. Pashler, N. Cepeda, R. V. Lindsey, and E. Vul. Predicting the optimal spacing of study: A multiscale
+context model of memory. InAdvances in Neural Information Processing Systems (NeurIPS), 2009.
+R. M. Neal and G. E. Hinton. A view of the EM algorithm that justifies incremental, sparse, and other variants. In
+Learning in Graphical Models, pp. 355–368. Kluwer, 1998.
+Z. Nussbaum, J. X. Morris, B. Duderstadt, and A. Mulyar. Nomic embed: training a reproducible long context text
+embedder.arXiv:2402.01613, 2024.
+C. Packer, V. Fang, S. G. Patil, K. Lin, S. Wooders, and J. E. Gonzalez. Memgpt: Towards LLMs as operating
+systems. InarXiv:2310.08560, 2023.
+J. S. Park, J. C. O’Brien, C. J. Cai, M. R. Morris, P. Liang, and M. S. Bernstein. Generative agents: Interactive
+simulacra of human behavior. InACM Symposium on User Interface Software and Technology (UIST), 2023.
+Navid Rekabsaz, Oleg Lesota, Markus Schedl, Jon Brassey, and Carsten Eickhoff. TripClick: The log files of a
+large health web search engine. InProceedings of the 44th International ACM SIGIR Conference on Research and
+Development in Information Retrieval, 2021.
+J. J. Rocchio. Relevance feedback in information retrieval. In G. Salton (ed.),The SMART Retrieval System:
+Experiments in Automatic Document Processing, pp. 313–323. Prentice-Hall, 1971.
+D. Russo, B. Van Roy, A. Kazerouni, I. Osband, and Z. Wen. A tutorial on thompson sampling.Foundations and
+Trends in Machine Learning, 11(1):1–96, 2018.
+B. Settles and B. Meeder. A trainable spaced repetition model for language learning. InAnnual Meeting of the
+Association for Computational Linguistics (ACL), pp. 1848–1858, 2016.
+R. M. Shiffrin and M. Steyvers. A model for recognition memory: REM—retrieving effectively from memory.Psy-
+chonomic Bulletin & Review, 4(2):145–166, 1997.
+W. Sun, L. Yan, X. Ma, S. Wang, P. Ren, Z. Chen, D. Yin, and Z. Ren. Is ChatGPT good at search? investigating
+large language models as re-ranking agents. InEmpirical Methods in Natural Language Processing (EMNLP), 2023.
+W. R. Thompson. On the likelihood that one unknown probability exceeds another in view of the evidence of two
+samples.Biometrika, 25(3–4):285–294, 1933.
+James Thorne, Andreas Vlachos, Christos Christodoulopoulos, and Arpit Mittal. FEVER: a large-scale dataset for
+fact extraction and VERification. InProceedings of NAACL-HLT, 2018.
+S. Wang and W. Chen. Thompson sampling for combinatorial semi-bandits. InInternational Conference on Machine
+Learning (ICML), 2018.
+M. West and P. J. Harrison.Bayesian Forecasting and Dynamic Models. Springer, 2nd edition, 1997.
+P. Whittle. Restless bandits: activity allocation in a changing world.Journal of Applied Probability, 25A:287–298,
+1988.
+13
+
+Di Wu, Hongwei Wang, Wenhao Yu, Yuwei Zhang, Kai-Wei Chang, and Dong Yu. LongMemEval: Benchmarking
+chat assistants on long-term interactive memory. InInternational Conference on Learning Representations (ICLR),
+2025. URLhttps://arxiv.org/abs/2410.10813.
+Shitao Xiao, Zheng Liu, Peitian Zhang, Niklas Muennighoff, Defu Lian, and Jian-Yun Nie. C-Pack: Packed resources
+for general Chinese embeddings. InProceedings of the 47th International ACM SIGIR Conference on Research and
+Development in Information Retrieval, 2024.
+W. Xu, Z. Liang, K. Mei, H. Gao, J. Tan, and Y. Zhang. A-MEM: Agentic memory for LLM agents.arXiv:2502.12110,
+2025.
+S.-Q. Yan, J.-C. Gu, Y. Zhu, and Z.-H. Ling. Corrective retrieval augmented generation.arXiv:2401.15884, 2024.
+Sepanta Zeighami, Zac Wellmer, and Aditya Parameswaran. NUDGE: Lightweight non-parametric fine-tuning of
+embeddings for retrieval. InInternational Conference on Learning Representations (ICLR), 2025.
+Yanzhao Zhang, Mingxin Li, Dingkun Long, Xin Zhang, Huan Lin, Baosong Yang, et al. Qwen3 Embedding: Advanc-
+ing text embedding and reranking through foundation models.arXiv:2506.05176, 2025.
+W. Zhong, L. Guo, Q. Gao, H. Ye, and Y. Wang. MemoryBank: Enhancing large language models with long-term
+memory. InAAAI Conference on Artificial Intelligence, 2024.
+A Additional results
+A.1 Robustness
+A second embedding model.We repeated the asked-again measurement of §6.2 with Qwen3-Embedding-8B
+(Zhang et al., 2025) (cut to 768 dimensions) in place of our default embedder, nomic-embed-text-v1.5 (Nuss-
+baum et al., 2024), and left BRAG’s settings unchanged. The gain over plain search is at least as large as
+with the default embedder (Table 4).
+Table 4Recall@5 on queries asked again (fifth ask) with two embedders, BRAG not retuned. LongMemEval-M 301
+test questions, PersonaMem-v2 3,634 test needs. Intervals are 95% bootstrap intervals.
+LongMemEval-M PersonaMem-v2
+Embedder Plain BRAG Gain Plain BRAG Gain
+nomic-embed-text-v1.5 0.697 0.859+0.162[+0.129,+0.196] 0.424 0.653+0.229[+0.218,+0.240]
+Qwen3-Embedding-8B 0.679 0.866+0.187[+0.151,+0.226] 0.455 0.698+0.243[+0.230,+0.257]
+Labels from an LLM curator.On 50 PersonaMem-v2 test personas (784 asked needs) we replaced the gold
+labels with those of an LLM curator (Qwen3.5-35B-A3B), which agree poorly with gold (precision 0.169,
+recall 0.561). Every feedback method loses about the same Recall@5 (Table 5), so label quality matters for
+all of them alike, not for BRAG in particular.
+Table 5Recall@5 on queries asked again with gold labels and with an LLM curator’s labels, 50 PersonaMem-v2 test
+personas (784 needs). Intervals are 95% bootstrap intervals over personas.
+Method Gold labels LLM labels Change
+Rocchio 0.669 0.490−0.179[−0.203,−0.155]
+Historical-query cache 0.668 0.484−0.184[−0.208,−0.161]
+NUDGE-M 0.663 0.485−0.178[−0.202,−0.154]
+NUDGE-N 0.669 0.497−0.171[−0.193,−0.150]
+LADER 0.664 0.493−0.171[−0.194,−0.150]
+Keys only 0.665 0.498−0.167[−0.189,−0.145]
+BRAG 0.664 0.489−0.176[−0.198,−0.152]
+14
+
+A.2 TripClick with 20 and 100 candidates
+Table 6 gives the numbers behind §6.4. Each method reranks the top 20 or the top 100 documents of its own
+base retriever. For LADER this leaves out the documents it normally adds from the clicks of similar past
+queries.
+Table 6TripClick test, NDCG@10 (higher is better). HEAD 1,143 queries (click-through relevance), TORSO and
+TAIL 1,175 queries each (raw clicks). Intervals are 95% bootstrap intervals over queries, paired.
+Candidates Method HEAD TORSO TAIL
+20 BRAG+ 0.311 0.303 0.308
+LADER 0.306 0.316 0.322
+BRAG+−LADER+0.006[−0.005,+0.016]−0.013[−0.025,−0.001]−0.014[−0.029,+0.001]
+100 BRAG+ 0.328 0.306 0.307
+LADER 0.353 0.325 0.337
+BRAG+−LADER−0.025[−0.033,−0.018]−0.019[−0.029,−0.009]−0.030[−0.043,−0.016]
+B Implementation details
+B.1 Database
+The database is implemented in SQLite with the sqlite-vec extension for approximate nearest-neighbor search.
+The core table (memory_chunks) stores 20,640 chunks drawn from 2,742 source documents, each with its text,
+source path, and topic metadata. A companion FTS5 full-text index (memory_fts) enables keyword search.
+Base embeddings are stored in a vec0 virtual table (memory_vecs) for cosine-similarity retrieval.
+BRAG adds three structures on top of this RAG baseline:
+1. Achunk_posteriortableholdingeachchunk’sBetaposteriorparameters(e, n), last-updatetimestamp,
+and class membership.
+2. Aprimer_key_modetable storingK=2adapted key components per chunk, each with a mixture weight
+ω. Both components are free to rotate via EM; neither is clamped at the base embedding. The original
+base embeddingk 0is preserved in a separate column (k0) for rollback.
+3. A second vec0 index (primer_keys_vec) over the adapted keys (one row per chunk×mode, 41,280
+total), giving BRAG its own retrieval surface distinct from the RAG baseline.
+This yields three keys per chunk: the base embeddingk 0(stored inmemory_vecs, used for RAG retrieval) and
+two adapted keysk 1, k2(stored inprimer_keys_vec, used for BRAG retrieval). The retrieval API supports
+three modes:base(searchk 0only — pure RAG),adapted(searchk 1, k2only — BRAG), andall(search
+all three keys, merge results).
+B.2 Embeddings
+Allembeddingsusenomic-embed-text-v1.5(sentence-transformers),producing768-dimensionalL2-normalized
+vectors. Document embeddings use the prefixsearch_document:; query embeddings usesearch_query:.
+The embedding model runs locally (no API calls). Chunks are created by a sliding-window chunker (300
+words, 50-word overlap). Chunk identifiers are the first 12 hex characters of the MD5 hash of the source path
+and text.
+B.3 Retrieval procedure in the simulation
+The simulation uses the greedy retrieval policy of §5: candidates are retrieved by cosine nearest-neighbor
+search on the adapted keys, then reranked by responsibilityγi
+t=ri
+tϕi
+t/P
+jrj
+tϕj
+t, combining the posterior
+oddsri
+twith the key–query alignmentϕi
+t. No Thompson sampling, no FTS5 keyword search.
+15
+
+The ablation in Table 1 isolates each mechanism: the “Keys” condition freezes the posterior (ri
+tconstant for all
+chunks, soγreducestorankingbyϕi
+talone, approximatedbythenearest-modecosineinourimplementation);
+the “Priming” condition freezes the keys (no EM rotation, soϕi
+tis the base-embedding alignment); and RAG
+uses neither. Key rotation provides the dominant effect. Belief priming helps on its own (Recall@1 from
+0.438 to 0.607) and also adds to key rotation: on top of the keys it leaves Recall@5 essentially unchanged
+but raises Recall@1 by+0.027[0.009, 0.048], moving the correct chunk into first place (Table 1).
+Candidate generation.Given a query embeddingq, retrieve thek=100nearest neighbors by cosine distance.
+For RAG, this searchesmemory_vecs(one base embedding per chunk). For BRAG, this searchesprimer_-
+keys_vec(two adapted key components per chunk). Since multiple modes for the same chunk may appear
+among the 100 nearest, results are deduplicated by keeping the nearest mode per chunk.
+Scoring.Candidates are reranked byγi
+t. Rank equals position in the reranked list. Recall@5 is 1 if any
+correct chunk appears in the top 5, 0 otherwise. Average rank is the position of the best-ranked correct
+chunk.
+Candidate generation in production.The deployed system over-retrieves2κcandidates by ANN, reranks byγi
+t,
+and returns the topκ.
+The mixture hit weightϕi
+t=P
+cωi,ceψ q⊤
+tki,cis approximated during candidate generation: each of a chunk’s
+Cikeys is stored as a separate row in the ANN index, so a chunk with two keys has two rows. The search
+returns the best-matching rows across all keys and all chunks; deduplication then collapses to one entry per
+chunk, keeping the nearest key (highest cosine). This replaces the weighted sum over modes with a max,
+an approximation that is tight when one mode dominates and inexpensive since the ANN index handles the
+search over all modes jointly. In the simulation the reranking step uses the same nearest-mode approximation,
+soγi
+tis computed from the nearest key’s cosine rather than the full mixture; the exact mixtureϕi
+tcosts one
+extra lookup per candidate and is used in the production path.
+B.4 Daily pass
+At the end of each simulated day, the following operations are performed:
+1.Write labeled data.Each query from that day is written to a JSONL file with its good/bad chunk
+labels, query embedding, and timestamp.
+2.Update beliefs.For every tracked chunk, the temporal decay is applied:e←A·e+(1−A)·¯e,A=a∆t,
+where∆tis days since last update. Then for each labeled chunk, an exact conjugate Bernoulli update
+is applied: good→(c=1, n′=1), bad→(c=0, n′=1). In the simulation, belief updates run aslabels_-
+onlyticks (the query’s retrieved set is empty), so the responsibility machinery (γ,W t) is bypassed and
+only the labeled evidence applies.
+3.Rotate keys.For each chunk with at least one good-labeled query, batch EM fits aK=2von Mises–
+Fisher mixture over the pool of all good query vectors accumulated across all days (not just today), plus
+one copy of the base embedding as prior. 20 EM iterations, no convergence test. Mode 0 is canonically
+reordered by weight after each fit to prevent label-switching across days.
+4.Reindex.The updated keys are written toprimer_keys_vecso subsequent retrievals use the new
+geometry.
+B.5 Parameter values
+Table 7 lists all active parameters used in the simulation and in our agent’s production models.
+The parameters were set using common-sense heuristics. We also ran coordinate-wise optimization on the
+simulationdataandfoundthatthedefaultparameterswerealmostasgoodastheoptimizedones, sowereport
+results with the default parameters. The prior parameters(e 0=0.85, n 0=10)start each chunk optimistic but
+plastic: a high expected utility that a few negative observations can move substantially (n 0=10means each
+16
+
+Table 7Active BRAG parameters.
+Parameter Value Description
+Belief filter
+e0 0.85 Prior expected utility (new chunk)
+n0 10 Prior pseudo-count
+ψ13 vMF concentration
+a0.9923 Retention per day (= 2−1/90, i.e. 90-day half-
+life)
+¯e0.12 Equilibrium utility
+¯n20 Equilibrium pseudo-count
+Key adaptation
+K2 Adapted mixture components per chunk
+EM iterations 20 Fixed, no convergence test
+Prior copies 1 Copies of base embeddingk 0in EM pool
+Both modes adaptable Both free to rotate;k 0preserved separately
+Admission≥1good query Minimum queries to trigger EM for a chunk
+Retrieval (simulation)
+k100 Nearest neighbors retrieved per query
+RAGmemory_vecsSearch base embeddingsk 0
+BRAGprimer_keys_vecSearch adapted keysk 1, k2
+Rankingγi
+t(greedy) Rerank by responsibility; see §5
+label shiftseby roughly(1−e)/(n 0+1)≈0.01). The equilibrium(¯e=0.12,¯n=20)represents the long-run
+state of an unqueried chunk: low utility, moderate confidence. The 90-day half-life (a=2−1/90) was chosen to
+match the timescale of the production corpus (9 months of daily interaction); shorter half-lives erase evidence
+faster than the query rate replenishes it.
+The key’s precision parameterψcontrols how close the queries are to the keys of the chunks that generated
+them. The default valueψ= 13was chosen using maximum likelihood on a held-out set of labeled events
+(separate from the simulation dataset): ˆψ= arg max ψP
+tP
+iui
+tlogγi
+t(ψ). Initializingψlow is preferable to
+initializing it high: an under-calibratedψmerely spreads credit (an efficiency cost), while an over-calibrated
+one saturates the responsibility to one-hot, removing the key fit’s interior fixed points (a correctness cost that
+compounds).
+Connection to the vMF concentration estimate.A generative alternative estimatesψfrom a sufficient statistic
+¯s, the mean alignmentq⊤kbetween a labeled query and the key of the chunk it used. For a vMF with known
+mean directionµ, the maximum-likelihood concentration solvesA d(ˆψ) = ¯s, withA d(κ) =I d/2(κ)/I d/2−1 (κ)
+and¯s=1
+nP
+sq⊤
+sµ. This is the same equation as the standard vMF estimate with¯sin place of the mean
+resultant length ¯R=∥1
+nP
+sqs∥(Banerjee et al., 2005): ¯Ris used when the mean direction must be estimated
+from the same data,¯swhen it is given, as it is here by the chunk’s key. Both estimateA d(κ), so Banerjee’s
+closed-form approximation applies unchanged,
+ˆψ≈¯s(d−¯s2)
+1−¯s2,
+which matches the exact root ofA d(ˆψ) = ¯sto within0.03%atd= 768. For small¯sit reduces to ˆψ≈¯s d. In
+the implementationψis stored directly and held fixed at 13.
+B.6 Curation: how labels are produced
+Each query logged during normal use records the query text, its embedding, and the retrieved chunks with
+their cosine scores. A judge (human or agent) then determines, for each retrieved chunk, whether it contained
+the information the query was asking for. Chunks judged useful are labeledgood; those not useful are labeled
+bad. Ambiguous cases areabstainedand enter neither category. Good labels feed both belief updates and
+17
+
+key adaptation; bad labels feed belief updates only (keys are never pushed away from bad queries). In the
+simulation, labels were produced by an LLM judge (Opus 4.6) without human verification.
+C Derivation of the inference updates
+All derivations rest on three assumptions and condition on the historyh 1:t−1:
+1.Single query.At most one query arrives per time step.
+2.Single use.At most one chunk is used per query:U tis one-hot.
+3.Factored belief.Theposterioroverutilitiesfactorizesacrosschunks:p(x 1:N|h1:t−1) =Q
+iBeta(x i;ei
+t|t−1, ni
+t|t−1).
+The predicted odds areri
+t=ei
+t|t−1/(1−ei
+t|t−1).
+C.1 The responsibility equation 4
+By Bayes’ rule over the hypotheses{U t= 1j}(one chunk active, under the single-use assumption):
+γi
+t=P(Ui
+t=1|h 1:t−1)p(q t|Ut=1i)P
+jP(Uj
+t=1|h 1:t−1)p(q t|Ut=1j).(12)
+The emission isp(q t|Ut=1i) =c d(ψ)ϕi
+t(equation 2 with the component label marginalized). The prior,
+under the factored Beta prior and single use, is
+P(Ui
+t=1, U−i
+t=0|h 1:t−1) =Z
+p(x|h 1:t−1)Y
+jp(Uj
+t=δij|xj)dx=ei
+t|t−1Y
+j̸=i(1−ej
+t|t−1).
+Substituting into equation 12 (c d(ψ)cancels) and dividing byQ
+l(1−el
+t|t−1):
+γi
+t=ri
+tϕi
+tP
+jrj
+tϕj
+t, ri
+t=ei
+t|t−1
+1−ei
+t|t−1.
+C.2 The affine per-chunk likelihood
+By the law of total probability, the likelihood of the query as a function of one chunk’s utility is
+p(qt|xi, h1:t−1)∝x iϕi
+t+ (1−x i)ϕ−i
+t,
+an affine mixture with hit weightϕi
+t(chunkiused) and leak weightϕ−i
+t=P
+j̸=irj
+tϕj
+t(some other chunk
+used).
+C.3 The utility posterior and its projection
+This update is not used in the experiments; it is included for completeness. Fix chunkiand abbreviate
+e:=ei
+t|t−1,n:=ni
+t|t−1. The posterior density is
+p(xi|qt, h1:t−1)∝Beta(x i;e, n) [x iϕi
+t+ (1−x i)ϕ−i
+t].
+UsingtheidentitiesxBeta(x;e, n) =eBeta(x;en+1
+n+1, n+1)and(1−x) Beta(x;e, n) = (1−e) Beta(x;en
+n+1, n+1),
+the posterior is a two-component Beta mixture:
+p(xi|qt, h1:t−1) =wBeta
+xi;en+1
+n+1, n+1
++ (1−w) Beta
+xi;en
+n+1, n+1
+,(13)
+withw=e ϕi
+t
+e ϕi
+t+(1−e)ϕ−i
+t=γi
+t(the responsibility). The first two moments are
+E[X] =en+w
+n+ 1,E[X2] =(en+ 1)(en+ 2w)
+(n+ 1)(n+ 2).
+18
+
+The projected beliefBeta(ei
+t|t, ni
+t|t)matches these moments. The mean gives the mean update directly:
+ei
+t|t= (en+w)/(n+ 1). The concentration follows from inverting the Beta variance identityVar(X) =
+ei
+t|t(1−ei
+t|t)/(ni
+t|t+ 1):
+ni
+t|t=ei
+t|t(1−ei
+t|t)
+vi
+t−1, vi
+t=E[X2]−(E[X])2.
+Writingni
+t|t=τi
+t(ni
+t|t−1+ 1)gives the tempering factorτi
+t. For a hard use (w∈ {0,1}) the mixture collapses
+to one component andτi
+t= 1: the standard conjugate updateni
+t|t=ni
+t|t−1+ 1.
+The tempering bound0< τi
+t≤1.By the law of total variance,
+vi
+t=ei
+t|t(1−ei
+t|t)
+n+ 2+w(1−w)
+(n+ 1)(n+ 2).
+The second term is≥0, soni
+t|t+ 1≤n+ 2, henceτi
+t≤1with equality iffw(1−w) = 0(hard label).
+C.4 Predict step: the Laplace bridge
+The dynamics equation 1 evolve the logitLi
+t= logit(Xi
+t)as a Gaussian OU process, but the filter maintains
+beliefs in the Beta familyBeta(e, n). TheLaplace bridge(West & Harrison, 1997; Minka, 2001) is the
+assumed-density step that maps between the two: given a Beta belief(e t−1|t−1 , nt−1|t−1 ), we (i) map to the
+logit-normal by matching the mean and variance oflogit(X)under the Beta, (ii) apply the linear Gaussian
+OU predict in logit space, and (iii) map the resulting logit-normal back to a Beta by moment matching.
+Beta to logit-normal (step i).ForX∼Beta(e, n), the mean and variance ofL= logit(X)are approximated by
+E[L]≈logit(e),Var(L)≈1
+e(1−e) (n+ 1),
+using a delta-method (second-order Taylor) expansion oflogit(·)arounde. This is exact in the large-nlimit
+and accurate forn≳2.
+OU predict in logit space (step ii).The OU step equation 1 with retentiona, equilibrium mean ¯ℓ= logit(¯e), and
+equilibrium variance¯v= 1/(¯e(1−¯e)¯n)gives
+E[Lt]=alogit(e t−1|t−1 ) + (1−a) ¯ℓ,Var(L t)=a2Var(L t−1) + (1−a2) ¯v.
+Logit-normal back to Beta (step iii).Inverting the delta-method approximation on the predicted logit-normal:
+ei
+t|t−1 = logistic(E[L t])≈a ei
+t−1|t−1 + (1−a) ¯e,
+where the approximationlogistic(alogit(e) + (1−a) logit(¯e))≈a e+ (1−a) ¯ereplaces the geometric interpo-
+lation of odds with a linear interpolation of means (accurate wheneand¯eare not too far apart), and
+1
+ni
+t|t−1=ei
+t|t−1(1−ei
+t|t−1) Var(L t)≈a2
+ni
+t−1|t−1+1−a2
+¯n,
+recovering the predict recursion equation 3. In practice we adopt equation 3 as thedefinitionof the(e, n)
+dynamics; the logit-OU process is the continuous-time motivation that this recursion approximates via the
+delta-method round-trip (sometimes called the Laplace bridge (West & Harrison, 1997; Minka, 2001), though
+that term more commonly refers to the Dirichlet–Gaussian map).
+19
+
+D Derivation of the key fit
+The key adaptation maximizes the conditional likelihood of the queries given the labels. For labeled events
+where chunkiis marked used, the log-likelihood of the query under the vMF emission is
+ℓ({ki,c, ωi,c}) =X
+s∈Ci∪{0}logX
+cωi,ceψ q⊤
+ski,c
+,
+whereC iis the set of labeled events for chunkiandq 0=ki
+0representsn pcopies of the base embedding
+included as a prior to anchor the keys near their initial position. This is the standard vMF mixture log-
+likelihood (Banerjee et al., 2005). The E-step computes within-chunk responsibilitiesζi,c
+s(equation 5). The
+M-step updates each key as the normalized responsibility-weighted resultant (equation 6) and each weight as
+the responsibility mean.
+D.1 When two keys separate
+TakeC i= 2with equal weights and keysk±δ,δsmall and tangential tok. For a queryqwith tangential
+componentu, the within-chunk responsibility isζ1= logistic(2ψ q⊤δ)≈1
+2+ψ u⊤δ. The M-step resultant for
+key1isP
+sζ1
+sqs≈M
+2ρ¯k+ψ S δ,whereMisthenumberoflabeledqueries,ρ ¯ktheirmean,andS=P
+susu⊤
+s=
+MΣthe tangential scatter. Normalizing by the resultant lengthM
+2ρgives the new offsetδ′≈(ψ/ρ) Σδ, and
+key 2 receives−δ′. The fused point is therefore unstable in the direction of the top eigenvector ofΣiff
+ψ µmax/ρ >1; for concentrated query clustersρ≈1, giving §4’sψ µ max>1. Averaging (theρin the
+denominator) pulls the keys together; specialization (theψΣterm) pushes them apart.
+E Checking the approximations
+The inference of §3 uses three approximations: a posterior factorized across chunks, a Beta projec- tion, and
+the Laplace bridge between the logit-Gaussian of the OU dynamics and the Beta belief. To measure their cost
+we simulated data from BRAG’s own generative model (30 or 50 chunks, two keys each, 200 steps, 5 seeds,
+55 runs) and compared BRAG with a joint particle filter over all chunks, with 65.5K particles (doubling to
+131K moved posterior means by less than 0.003). Because the exact posterior is calibrated under the model,
+the distance between BRAG’s belief and that pos- terior measures both the approximation error and the loss
+of calibration. BRAG’s beliefs stay within 0.02–0.09 of the exact posterior. Factorizing across chunks adds
+a mean error of 0.002–0.007, at the particle filter’s own noise floor; the Beta projection adds 0.02 nats of KL
+divergence and the Laplace bridge another 0.01, with top-3 agreement with the exact filter of 0.975 (0.988
+without the bridge). Recall@3 stays within±0.015 of the exact filter. Taking the maximum over keys or
+averaging over them gives the same Recall@3 (−0.004±0.008); on PersonaMem-v2, replacing the nearest key
+with the full mixture changes Recall@5 by−0.003[−0.004,−0.001].
+20
